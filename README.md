@@ -38,10 +38,22 @@ By default URLs are also replaced in the GUID column. Modifying GUIDs on a site 
 Example:\
 `./bin/sync.sh prod example.com db up --extra-vars "skip_guids=true"`
 
+## Development VM (Lima / Vagrant)
+
+Commands on development run inside the VM, it is detected automatically:
+
+* **Lima** ([trellis-cli](https://github.com/roots/trellis-cli) `trellis vm`): used when `.trellis/lima/inventory` exists. Commands run with `trellis vm shell`.
+* **Vagrant**: used otherwise. Commands run with `vagrant ssh`.
+
+You can force it with `--extra-vars "dev_vm=lima"` or `--extra-vars "dev_vm=vagrant"`.\
+The development VM must be running when you sync the database or pull uploads, otherwise the sync aborts before changing anything.
+
+If you use the trellis-cli virtualenv, run the script with `trellis exec`:\
+`trellis exec ./bin/sync.sh stag example.com db down`
+
 ## Notes
 * Requires the Ansible version installed by current Trellis (`ansible` package, which includes the `ansible.posix` collection). Tested with ansible-core 2.15, 2.17 and 2.22.
 * Replace Elementor urls on database sync (if installed).
-* For database sync the development vagrant VM must be powered on every time you run a command
 * On every database sync a `db-backup-YYYYMMDDTHHMMSS.sql.gz` file is automatically created inside destination environment Bedrock folder. In development, if you don't want it to be saved in the repository:
     * You can add `db-backup-*.sql.gz` to your Bedrock `.gitignore` file
     * Or you can comment `PULL > Backup development database` task on `database.yml`
@@ -55,6 +67,8 @@ Example:\
 * Elementor tasks no longer hide real command errors.
 * Uploads sync skips facts gathering (faster).
 * `sync.sh` hides skipped tasks for a cleaner output.
+* Lima VM support (trellis-cli `trellis vm`), Vagrant still supported ([#10](https://github.com/creame/trellis-simple-sync/issues/10)).
+* Abort early with a clear message if the development VM is not running.
 
 ### 2022
 * Elementor flush CSS after database and uploads sync.

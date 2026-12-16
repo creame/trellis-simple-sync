@@ -16,12 +16,35 @@
     url_env: "{{ project.ssl.enabled | ternary('https', 'http') }}://{{ domain_env }}"
     # GUIDs are replaced by default, use `-e skip_guids=true` to keep them unchanged
     skip_guids_option: "{{ (skip_guids | default(false) | bool) | ternary('--skip-columns=guid', '') }}"
+    # Development VM: `lima` (trellis-cli) if its inventory exists, otherwise `vagrant`. Override with `-e dev_vm=vagrant|lima`
+    dev_vm: "{{ ((playbook_dir ~ '/.trellis/lima/inventory') is exists) | ternary('lima', 'vagrant') }}"
+    dev_shell: "{{ (dev_vm == 'lima') | ternary(['trellis', 'vm', 'shell', '--', 'bash', '-c'], ['vagrant', 'ssh', '--']) }}"
+    dev_argv: "{{ dev_shell + ['cd ' ~ project_current ~ ' && ' ~ dev_cmd] }}"
 
   tasks:
     - name: Abort if environment variable is equal to development
       ansible.builtin.fail:
         msg: "ERROR: development is not a valid environment for this mode (you can't push/pull from development to development)."
       when: env == "development"
+
+    - name: Check development VM ({{ dev_vm }}) is running
+      ansible.builtin.command:
+        argv: "{{ dev_argv }}"
+        chdir: "{{ playbook_dir }}"
+      vars:
+        dev_cmd: echo dev-vm-ok
+      delegate_to: localhost
+      register: dev_vm_check
+      changed_when: false
+      failed_when: false
+
+    - name: Abort if development VM is not running
+      ansible.builtin.fail:
+        msg: >-
+          ERROR: development VM ({{ dev_vm }}) is not running or {{ project_current }} is not available.
+          Start it with `{{ (dev_vm == 'lima') | ternary('trellis vm start', 'vagrant up') }}`.
+          Output: {{ dev_vm_check.stdout | default('') }} {{ dev_vm_check.stderr | default(dev_vm_check.msg | default('')) }}
+      when: "'dev-vm-ok' not in (dev_vm_check.stdout | default('')).splitlines() | map('trim')"
 
     - name: PULL database
       when: mode is not defined or mode == "pull"
@@ -44,20 +67,29 @@
             state: absent
 
         - name: PULL > Backup development database
-          ansible.builtin.command: >-
-            vagrant ssh -- 'cd {{ project_current }} && wp db export {{ backup_file }} --skip-plugins --skip-themes && gzip -q {{ backup_file }}'
+          ansible.builtin.command:
+            argv: "{{ dev_argv }}"
+            chdir: "{{ playbook_dir }}"
+          vars:
+            dev_cmd: wp db export {{ backup_file }} --skip-plugins --skip-themes && gzip -q {{ backup_file }}
           delegate_to: localhost
           changed_when: true
 
         - name: PULL > Reset development database
-          ansible.builtin.command: >-
-            vagrant ssh -- 'cd {{ project_current }} && wp db reset --yes --skip-plugins --skip-themes'
+          ansible.builtin.command:
+            argv: "{{ dev_argv }}"
+            chdir: "{{ playbook_dir }}"
+          vars:
+            dev_cmd: wp db reset --yes --skip-plugins --skip-themes
           delegate_to: localhost
           changed_when: true
 
         - name: PULL > Gunzip & import database dump on development
-          ansible.builtin.command: >-
-            vagrant ssh -- 'cd {{ project_current }} && gunzip -q {{ sync_file }}.gz && wp db import {{ sync_file }} --skip-plugins --skip-themes'
+          ansible.builtin.command:
+            argv: "{{ dev_argv }}"
+            chdir: "{{ playbook_dir }}"
+          vars:
+            dev_cmd: gunzip -q {{ sync_file }}.gz && wp db import {{ sync_file }} --skip-plugins --skip-themes
           delegate_to: localhost
           changed_when: true
 
@@ -68,43 +100,56 @@
           delegate_to: localhost
 
         - name: PULL > Replace urls "{{ url_env }}" => "{{ url_dev }}" on development
-          ansible.builtin.command: >-
-            vagrant ssh -- "cd {{ project_current }} &&
-            wp search-replace '{{ url_env }}' '{{ url_dev }}' {{ skip_guids_option }} --all-tables --skip-plugins --skip-themes"
+          ansible.builtin.command:
+            argv: "{{ dev_argv }}"
+            chdir: "{{ playbook_dir }}"
+          vars:
+            dev_cmd: wp search-replace '{{ url_env }}' '{{ url_dev }}' {{ skip_guids_option }} --all-tables --skip-plugins --skip-themes
           delegate_to: localhost
           changed_when: true
 
         - name: PULL > Replace protocol-relative urls "//{{ domain_env }}" => "//{{ domain_dev }}" on development
-          ansible.builtin.command: >-
-            vagrant ssh -- "cd {{ project_current }} &&
-            wp search-replace '//{{ domain_env }}' '//{{ domain_dev }}' {{ skip_guids_option }} --all-tables --skip-plugins --skip-themes"
+          ansible.builtin.command:
+            argv: "{{ dev_argv }}"
+            chdir: "{{ playbook_dir }}"
+          vars:
+            dev_cmd: wp search-replace '//{{ domain_env }}' '//{{ domain_dev }}' {{ skip_guids_option }} --all-tables --skip-plugins --skip-themes
           delegate_to: localhost
           changed_when: true
 
         - name: PULL > Replace emails "@{{ domain_env }}" => "@{{ domain_dev }}" on development
-          ansible.builtin.command: >-
-            vagrant ssh -- "cd {{ project_current }} &&
-            wp search-replace '@{{ domain_env }}' '@{{ domain_dev }}' --all-tables --skip-plugins --skip-themes"
+          ansible.builtin.command:
+            argv: "{{ dev_argv }}"
+            chdir: "{{ playbook_dir }}"
+          vars:
+            dev_cmd: wp search-replace '@{{ domain_env }}' '@{{ domain_dev }}' --all-tables --skip-plugins --skip-themes
           delegate_to: localhost
           changed_when: true
 
         - name: PULL > Replace Elementor urls "{{ url_env }}" => "{{ url_dev }}" on development
-          ansible.builtin.command: >-
-            vagrant ssh -- "cd {{ project_current }} &&
-            if wp cli has-command 'elementor replace_urls'; then wp elementor replace_urls '{{ url_env }}' '{{ url_dev }}' --skip-themes; fi"
+          ansible.builtin.command:
+            argv: "{{ dev_argv }}"
+            chdir: "{{ playbook_dir }}"
+          vars:
+            dev_cmd: if wp cli has-command 'elementor replace_urls'; then wp elementor replace_urls '{{ url_env }}' '{{ url_dev }}' --skip-themes; fi
           delegate_to: localhost
           changed_when: true
 
         - name: PULL > Cache flush on development
-          ansible.builtin.command: >-
-            vagrant ssh -- 'cd {{ project_current }} && wp cache flush'
+          ansible.builtin.command:
+            argv: "{{ dev_argv }}"
+            chdir: "{{ playbook_dir }}"
+          vars:
+            dev_cmd: wp cache flush
           delegate_to: localhost
           changed_when: true
 
         - name: PULL > Elementor flush CSS on development
-          ansible.builtin.command: >-
-            vagrant ssh -- "cd {{ project_current }} &&
-            if wp cli has-command 'elementor flush_css'; then wp elementor flush_css --skip-themes; fi"
+          ansible.builtin.command:
+            argv: "{{ dev_argv }}"
+            chdir: "{{ playbook_dir }}"
+          vars:
+            dev_cmd: if wp cli has-command 'elementor flush_css'; then wp elementor flush_css --skip-themes; fi
           delegate_to: localhost
           changed_when: true
 
@@ -112,8 +157,11 @@
       when: mode is defined and mode == "push"
       block:
         - name: PUSH > Export & gzip development database
-          ansible.builtin.command: >-
-            vagrant ssh -- 'cd {{ project_current }} && wp db export {{ sync_file }} --skip-plugins --skip-themes && gzip -q {{ sync_file }}'
+          ansible.builtin.command:
+            argv: "{{ dev_argv }}"
+            chdir: "{{ playbook_dir }}"
+          vars:
+            dev_cmd: wp db export {{ sync_file }} --skip-plugins --skip-themes && gzip -q {{ sync_file }}
           delegate_to: localhost
           changed_when: true
 

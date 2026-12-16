@@ -8,6 +8,10 @@
     project: "{{ wordpress_sites[site] }}"
     project_current: "{{ www_root }}/{{ site }}/current"
     project_local_path: "{{ (lookup('env', 'USER') == 'vagrant') | ternary(project_current, project.local_path) }}"
+    # Development VM: `lima` (trellis-cli) if its inventory exists, otherwise `vagrant`. Override with `-e dev_vm=vagrant|lima`
+    dev_vm: "{{ ((playbook_dir ~ '/.trellis/lima/inventory') is exists) | ternary('lima', 'vagrant') }}"
+    dev_shell: "{{ (dev_vm == 'lima') | ternary(['trellis', 'vm', 'shell', '--', 'bash', '-c'], ['vagrant', 'ssh', '--']) }}"
+    dev_argv: "{{ dev_shell + ['cd ' ~ project_current ~ ' && ' ~ dev_cmd] }}"
 
   tasks:
     - name: Abort if environment variable is equal to development
@@ -18,6 +22,25 @@
     - name: PULL uploads
       when: mode is not defined or mode == "pull"
       block:
+        - name: Check development VM ({{ dev_vm }}) is running
+          ansible.builtin.command:
+            argv: "{{ dev_argv }}"
+            chdir: "{{ playbook_dir }}"
+          vars:
+            dev_cmd: echo dev-vm-ok
+          delegate_to: localhost
+          register: dev_vm_check
+          changed_when: false
+          failed_when: false
+
+        - name: Abort if development VM is not running
+          ansible.builtin.fail:
+            msg: >-
+              ERROR: development VM ({{ dev_vm }}) is not running or {{ project_current }} is not available.
+              Start it with `{{ (dev_vm == 'lima') | ternary('trellis vm start', 'vagrant up') }}`.
+              Output: {{ dev_vm_check.stdout | default('') }} {{ dev_vm_check.stderr | default(dev_vm_check.msg | default('')) }}
+          when: "'dev-vm-ok' not in (dev_vm_check.stdout | default('')).splitlines() | map('trim')"
+
         - name: Pull uploads from {{ env }}
           ansible.posix.synchronize:
             src: "{{ project_current }}/web/app/uploads/"
@@ -28,9 +51,11 @@
               - "--exclude=.DS_Store"
 
         - name: Elementor flush CSS on development
-          ansible.builtin.command: >-
-            vagrant ssh -- "cd {{ project_current }} &&
-            if wp cli has-command 'elementor flush_css'; then wp elementor flush_css --skip-themes; fi"
+          ansible.builtin.command:
+            argv: "{{ dev_argv }}"
+            chdir: "{{ playbook_dir }}"
+          vars:
+            dev_cmd: if wp cli has-command 'elementor flush_css'; then wp elementor flush_css --skip-themes; fi
           delegate_to: localhost
           changed_when: true
 
