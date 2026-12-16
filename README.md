@@ -48,7 +48,7 @@ Example:\
 
 ## Changelog
 
-### Unreleased
+### 2026
 * Update tasks for the Ansible version used by current Trellis (ansible-core 2.19+): FQCN modules, `ansible_facts`, `delegate_to: localhost`.
 * Fix database backup name when Trellis has `inject_facts_as_vars = False`.
 * GUIDs are replaced by default, skip them with `skip_guids=true`.
