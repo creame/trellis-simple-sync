@@ -1,5 +1,5 @@
 ---
-- name: Sync {{ site }} DATABASE between development <-> {{ env }} environments
+- name: "Sync {{ site }} DATABASE: {{ (mode | default('pull') == 'push') | ternary('development => ' ~ env, env ~ ' => development') }}"
   hosts: web:&{{ env }}
   remote_user: "{{ web_user }}"
 
@@ -8,151 +8,184 @@
     project_current: "{{ www_root }}/{{ site }}/current"
     project_local_path: "{{ (lookup('env', 'USER') == 'vagrant') | ternary(project_current, project.local_path) }}"
     sync_file: "db-sync.sql"
-    backup_file: "db-backup-{{ ansible_date_time.iso8601_basic_short }}.sql"
+    backup_file: "db-backup-{{ ansible_facts['date_time']['iso8601_basic_short'] }}.sql"
     dev_host: "{{ groups['development'] | first }}"
     domain_dev: "{{ hostvars[dev_host].wordpress_sites[site].site_hosts.0.canonical }}"
     domain_env: "{{ project.site_hosts.0.canonical }}"
     url_dev: "{{ hostvars[dev_host].wordpress_sites[site].ssl.enabled | ternary('https', 'http') }}://{{ domain_dev }}"
     url_env: "{{ project.ssl.enabled | ternary('https', 'http') }}://{{ domain_env }}"
-    skip_guids_option: "--skip-columns=guid"
-    skip_guids_column: "{{ skip_guids | default('false') }}"
+    # GUIDs are replaced by default, use `-e skip_guids=true` to keep them unchanged
+    skip_guids_option: "{{ (skip_guids | default(false) | bool) | ternary('--skip-columns=guid', '') }}"
 
   tasks:
     - name: Abort if environment variable is equal to development
-      fail:
+      ansible.builtin.fail:
         msg: "ERROR: development is not a valid environment for this mode (you can't push/pull from development to development)."
       when: env == "development"
 
-    - name: Modify GUID columns
-      set_fact:
-        skip_guids_option: ""
-      when: "skip_guids_column == 'false'"
-
     - name: PULL database
-      block:
-      - name: PULL > Export & gzip {{ env }} database
-        shell: 'wp db export {{ sync_file }} --skip-plugins --skip-themes && gzip -q {{ sync_file }}'
-        args:
-          chdir: "{{ project_current }}"
-
-      - name: PULL > Pull dump file from {{ env }} to development
-        fetch:
-          src: "{{ project_current }}/{{ sync_file }}.gz"
-          dest: "{{ project_local_path }}/"
-          flat: yes
-
-      - name: PULL > Delete dump file from {{ env }}
-        file:
-          state: absent
-          path: "{{ project_current }}/{{ sync_file }}.gz"
-
-      - name: PULL > Backup development database
-        connection: local
-        shell: vagrant ssh -- 'cd {{ project_current }} && wp db export {{ backup_file }} --skip-plugins --skip-themes && gzip -q {{ backup_file }}'
-
-      - name: PULL > Reset development database
-        connection: local
-        shell: vagrant ssh -- 'cd {{ project_current }} && wp db reset --yes --skip-plugins --skip-themes'
-
-      - name: PULL > Gunzip & import database dump on development
-        connection: local
-        shell: vagrant ssh -- 'cd {{ project_current }} && gunzip -q {{ sync_file }}.gz && wp db import {{ sync_file }} --skip-plugins --skip-themes'
-
-      - name: PULL > Delete dump file on development
-        connection: local
-        file:
-          state: absent
-          path: "{{ project_local_path }}/{{ sync_file }}"
-
-      - name: PULL > Replace urls "{{ url_env }}" => "{{ url_dev }}" on development
-        connection: local
-        shell: vagrant ssh -- "cd {{ project_current }} && wp search-replace '{{ url_env }}' '{{ url_dev }}' {{ skip_guids_option }} --all-tables --skip-plugins --skip-themes"
-
-      - name: PULL > Replace protocol-relative urls "//{{ domain_env }}" => "//{{ domain_dev }}" on development
-        connection: local
-        shell: vagrant ssh -- "cd {{ project_current }} && wp search-replace '//{{ domain_env }}' '//{{ domain_dev }}' {{ skip_guids_option }} --all-tables --skip-plugins --skip-themes"
-
-      - name: PULL > Replace emails "@{{ domain_env }}" => "@{{ domain_dev }}" on development
-        connection: local
-        shell: vagrant ssh -- "cd {{ project_current }} && wp search-replace '@{{ domain_env }}' '@{{ domain_dev }}' --all-tables --skip-plugins --skip-themes"
-
-      - name: PULL > Replace Elementor urls "{{ url_env }}" => "{{ url_dev }}" on development
-        connection: local
-        shell: vagrant ssh -- "cd {{ project_current }} && wp cli has-command 'elementor replace_urls' && [ $? -eq 0 ] && wp elementor replace_urls '{{ url_env }}' '{{ url_dev }}' --skip-themes || cd ."
-
-      - name: PULL > Cache flush on development
-        connection: local
-        shell: vagrant ssh -- "cd {{ project_current }} && wp cache flush"
-
-      - name: PULL > Elementor flush CSS on development
-        connection: local
-        shell: vagrant ssh -- "cd {{ project_current }} && wp cli has-command 'elementor flush_css' && [ $? -eq 0 ] && wp elementor flush_css --skip-themes || cd ."
       when: mode is not defined or mode == "pull"
+      block:
+        - name: PULL > Export & gzip {{ env }} database
+          ansible.builtin.shell: wp db export {{ sync_file }} --skip-plugins --skip-themes && gzip -q {{ sync_file }}
+          args:
+            chdir: "{{ project_current }}"
+          changed_when: true
+
+        - name: PULL > Pull dump file from {{ env }} to development
+          ansible.builtin.fetch:
+            src: "{{ project_current }}/{{ sync_file }}.gz"
+            dest: "{{ project_local_path }}/"
+            flat: true
+
+        - name: PULL > Delete dump file from {{ env }}
+          ansible.builtin.file:
+            path: "{{ project_current }}/{{ sync_file }}.gz"
+            state: absent
+
+        - name: PULL > Backup development database
+          ansible.builtin.command: >-
+            vagrant ssh -- 'cd {{ project_current }} && wp db export {{ backup_file }} --skip-plugins --skip-themes && gzip -q {{ backup_file }}'
+          delegate_to: localhost
+          changed_when: true
+
+        - name: PULL > Reset development database
+          ansible.builtin.command: >-
+            vagrant ssh -- 'cd {{ project_current }} && wp db reset --yes --skip-plugins --skip-themes'
+          delegate_to: localhost
+          changed_when: true
+
+        - name: PULL > Gunzip & import database dump on development
+          ansible.builtin.command: >-
+            vagrant ssh -- 'cd {{ project_current }} && gunzip -q {{ sync_file }}.gz && wp db import {{ sync_file }} --skip-plugins --skip-themes'
+          delegate_to: localhost
+          changed_when: true
+
+        - name: PULL > Delete dump file on development
+          ansible.builtin.file:
+            path: "{{ project_local_path }}/{{ sync_file }}"
+            state: absent
+          delegate_to: localhost
+
+        - name: PULL > Replace urls "{{ url_env }}" => "{{ url_dev }}" on development
+          ansible.builtin.command: >-
+            vagrant ssh -- "cd {{ project_current }} &&
+            wp search-replace '{{ url_env }}' '{{ url_dev }}' {{ skip_guids_option }} --all-tables --skip-plugins --skip-themes"
+          delegate_to: localhost
+          changed_when: true
+
+        - name: PULL > Replace protocol-relative urls "//{{ domain_env }}" => "//{{ domain_dev }}" on development
+          ansible.builtin.command: >-
+            vagrant ssh -- "cd {{ project_current }} &&
+            wp search-replace '//{{ domain_env }}' '//{{ domain_dev }}' {{ skip_guids_option }} --all-tables --skip-plugins --skip-themes"
+          delegate_to: localhost
+          changed_when: true
+
+        - name: PULL > Replace emails "@{{ domain_env }}" => "@{{ domain_dev }}" on development
+          ansible.builtin.command: >-
+            vagrant ssh -- "cd {{ project_current }} &&
+            wp search-replace '@{{ domain_env }}' '@{{ domain_dev }}' --all-tables --skip-plugins --skip-themes"
+          delegate_to: localhost
+          changed_when: true
+
+        - name: PULL > Replace Elementor urls "{{ url_env }}" => "{{ url_dev }}" on development
+          ansible.builtin.command: >-
+            vagrant ssh -- "cd {{ project_current }} &&
+            if wp cli has-command 'elementor replace_urls'; then wp elementor replace_urls '{{ url_env }}' '{{ url_dev }}' --skip-themes; fi"
+          delegate_to: localhost
+          changed_when: true
+
+        - name: PULL > Cache flush on development
+          ansible.builtin.command: >-
+            vagrant ssh -- 'cd {{ project_current }} && wp cache flush'
+          delegate_to: localhost
+          changed_when: true
+
+        - name: PULL > Elementor flush CSS on development
+          ansible.builtin.command: >-
+            vagrant ssh -- "cd {{ project_current }} &&
+            if wp cli has-command 'elementor flush_css'; then wp elementor flush_css --skip-themes; fi"
+          delegate_to: localhost
+          changed_when: true
 
     - name: PUSH database
-      block:
-      - name: PUSH > Export & gzip development database
-        connection: local
-        shell: vagrant ssh -- 'cd {{ project_current }} && wp db export {{ sync_file }} --skip-plugins --skip-themes && gzip -q {{ sync_file }}'
-
-      - name: PUSH > Push dump file from development to {{ env }}
-        copy:
-          src: "{{ project_local_path }}/{{ sync_file }}.gz"
-          dest: "{{ project_current }}/"
-
-      - name: PUSH > Delete dump file from development
-        connection: local
-        file:
-          state: absent
-          path: "{{ project_local_path }}/{{ sync_file }}.gz"
-
-      - name: PUSH > Backup {{ env }} database
-        shell: 'wp db export {{ backup_file }} --skip-plugins --skip-themes && gzip -q {{ backup_file }}'
-        args:
-          chdir: "{{ project_current }}"
-
-      - name: PUSH > Reset {{ env }} database
-        command: wp db reset --yes --skip-plugins --skip-themes
-        args:
-          chdir: "{{ project_current }}"
-
-      - name: PUSH > Gunzip & import database dump on {{ env }}
-        shell: 'gunzip -q {{ sync_file }}.gz && wp db import {{ sync_file }} --skip-plugins --skip-themes'
-        args:
-          chdir: "{{ project_current }}"
-
-      - name: PUSH > Delete dump file on {{ env }}
-        file:
-          state: absent
-          path: "{{ project_current }}/{{ sync_file }}"
-
-      - name: PUSH > Replace urls "{{ url_dev }}" => "{{ url_env }}" on {{ env }}
-        command: wp search-replace '{{ url_dev }}' '{{ url_env }}' {{ skip_guids_option }} --all-tables --skip-plugins --skip-themes
-        args:
-          chdir: "{{ project_current }}"
-
-      - name: PUSH > Replace protocol-relative urls "//{{ domain_dev }}" => "//{{ domain_env }}" on {{ env }}
-        command: wp search-replace '//{{ domain_dev }}' '//{{ domain_env }}' {{ skip_guids_option }} --all-tables --skip-plugins --skip-themes
-        args:
-          chdir: "{{ project_current }}"
-
-      - name: PUSH > Replace emails "@{{ domain_dev }}" => "@{{ domain_env }}" on {{ env }}
-        command: wp search-replace '@{{ domain_dev }}' '@{{ domain_env }}' --all-tables --skip-plugins --skip-themes
-        args:
-          chdir: "{{ project_current }}"
-
-      - name: PUSH > Replace Elementor urls "{{ url_dev }}" => "{{ url_env }}" on {{ env }}
-        shell: wp cli has-command 'elementor replace_urls' && [ $? -eq 0 ] && wp elementor replace_urls '{{ url_dev }}' '{{ url_env }}' --skip-themes || cd .
-        args:
-          chdir: "{{ project_current }}"
-
-      - name: PUSH > Cache flush on {{ env }}
-        command: wp cache flush
-        args:
-          chdir: "{{ project_current }}"
-
-      - name: PUSH > Elementor flush CSS on {{ env }}
-        shell: wp cli has-command 'elementor flush_css' && [ $? -eq 0 ] && wp elementor flush_css --skip-themes || cd .
-        args:
-          chdir: "{{ project_current }}"
       when: mode is defined and mode == "push"
+      block:
+        - name: PUSH > Export & gzip development database
+          ansible.builtin.command: >-
+            vagrant ssh -- 'cd {{ project_current }} && wp db export {{ sync_file }} --skip-plugins --skip-themes && gzip -q {{ sync_file }}'
+          delegate_to: localhost
+          changed_when: true
+
+        - name: PUSH > Push dump file from development to {{ env }}
+          ansible.builtin.copy:
+            src: "{{ project_local_path }}/{{ sync_file }}.gz"
+            dest: "{{ project_current }}/"
+            mode: "0644"
+
+        - name: PUSH > Delete dump file from development
+          ansible.builtin.file:
+            path: "{{ project_local_path }}/{{ sync_file }}.gz"
+            state: absent
+          delegate_to: localhost
+
+        - name: PUSH > Backup {{ env }} database
+          ansible.builtin.shell: wp db export {{ backup_file }} --skip-plugins --skip-themes && gzip -q {{ backup_file }}
+          args:
+            chdir: "{{ project_current }}"
+          changed_when: true
+
+        - name: PUSH > Reset {{ env }} database
+          ansible.builtin.command: wp db reset --yes --skip-plugins --skip-themes
+          args:
+            chdir: "{{ project_current }}"
+          changed_when: true
+
+        - name: PUSH > Gunzip & import database dump on {{ env }}
+          ansible.builtin.shell: gunzip -q {{ sync_file }}.gz && wp db import {{ sync_file }} --skip-plugins --skip-themes
+          args:
+            chdir: "{{ project_current }}"
+          changed_when: true
+
+        - name: PUSH > Delete dump file on {{ env }}
+          ansible.builtin.file:
+            path: "{{ project_current }}/{{ sync_file }}"
+            state: absent
+
+        - name: PUSH > Replace urls "{{ url_dev }}" => "{{ url_env }}" on {{ env }}
+          ansible.builtin.command: wp search-replace '{{ url_dev }}' '{{ url_env }}' {{ skip_guids_option }} --all-tables --skip-plugins --skip-themes
+          args:
+            chdir: "{{ project_current }}"
+          changed_when: true
+
+        - name: PUSH > Replace protocol-relative urls "//{{ domain_dev }}" => "//{{ domain_env }}" on {{ env }}
+          ansible.builtin.command: wp search-replace '//{{ domain_dev }}' '//{{ domain_env }}' {{ skip_guids_option }} --all-tables --skip-plugins --skip-themes
+          args:
+            chdir: "{{ project_current }}"
+          changed_when: true
+
+        - name: PUSH > Replace emails "@{{ domain_dev }}" => "@{{ domain_env }}" on {{ env }}
+          ansible.builtin.command: wp search-replace '@{{ domain_dev }}' '@{{ domain_env }}' --all-tables --skip-plugins --skip-themes
+          args:
+            chdir: "{{ project_current }}"
+          changed_when: true
+
+        - name: PUSH > Replace Elementor urls "{{ url_dev }}" => "{{ url_env }}" on {{ env }}
+          ansible.builtin.shell: >-
+            if wp cli has-command 'elementor replace_urls'; then wp elementor replace_urls '{{ url_dev }}' '{{ url_env }}' --skip-themes; fi
+          args:
+            chdir: "{{ project_current }}"
+          changed_when: true
+
+        - name: PUSH > Cache flush on {{ env }}
+          ansible.builtin.command: wp cache flush
+          args:
+            chdir: "{{ project_current }}"
+          changed_when: true
+
+        - name: PUSH > Elementor flush CSS on {{ env }}
+          ansible.builtin.shell: >-
+            if wp cli has-command 'elementor flush_css'; then wp elementor flush_css --skip-themes; fi
+          args:
+            chdir: "{{ project_current }}"
+          changed_when: true

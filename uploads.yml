@@ -1,7 +1,8 @@
 ---
-- name: Sync {{ site }} UPLOADS between development <-> {{ env }} environments
+- name: "Sync {{ site }} UPLOADS: {{ (mode | default('pull') == 'push') | ternary('development => ' ~ env, env ~ ' => development') }}"
   hosts: web:&{{ env }}
   remote_user: "{{ web_user }}"
+  gather_facts: false
 
   vars:
     project: "{{ wordpress_sites[site] }}"
@@ -9,38 +10,45 @@
     project_local_path: "{{ (lookup('env', 'USER') == 'vagrant') | ternary(project_current, project.local_path) }}"
 
   tasks:
-  - name: Abort if environment variable is equal to development
-    fail:
-      msg: "ERROR: development is not a valid environment for this mode (you can't push/pull from development to development)."
-    when: env == "development"
+    - name: Abort if environment variable is equal to development
+      ansible.builtin.fail:
+        msg: "ERROR: development is not a valid environment for this mode (you can't push/pull from development to development)."
+      when: env == "development"
 
-  - name: PULL uploads
-    block:
-      - name: Pull uploads from {{ env }}
-        synchronize:
-          src: "{{ project_current }}/web/app/uploads/"
-          dest: "{{ project_local_path }}/web/app/uploads/"
-          mode: pull
-          recursive: yes
-          rsync_opts: --exclude=.DS_Store
+    - name: PULL uploads
+      when: mode is not defined or mode == "pull"
+      block:
+        - name: Pull uploads from {{ env }}
+          ansible.posix.synchronize:
+            src: "{{ project_current }}/web/app/uploads/"
+            dest: "{{ project_local_path }}/web/app/uploads/"
+            mode: pull
+            recursive: true
+            rsync_opts:
+              - "--exclude=.DS_Store"
 
-      - name: Elementor flush CSS on development
-        connection: local
-        shell: vagrant ssh -- "cd {{ project_current }} && wp cli has-command 'elementor flush_css' && [ $? -eq 0 ] && wp elementor flush_css --skip-themes || cd ."
-    when: mode is not defined or mode == "pull"
+        - name: Elementor flush CSS on development
+          ansible.builtin.command: >-
+            vagrant ssh -- "cd {{ project_current }} &&
+            if wp cli has-command 'elementor flush_css'; then wp elementor flush_css --skip-themes; fi"
+          delegate_to: localhost
+          changed_when: true
 
-  - name: PUSH uploads
-    block:
-      - name: Push uploads to {{ env }}
-        synchronize:
-          src: "{{ project_local_path }}/web/app/uploads/"
-          dest: "{{ project_current }}/web/app/uploads/"
-          mode: push
-          recursive: yes
-          rsync_opts: --exclude=.DS_Store
+    - name: PUSH uploads
+      when: mode is defined and mode == "push"
+      block:
+        - name: Push uploads to {{ env }}
+          ansible.posix.synchronize:
+            src: "{{ project_local_path }}/web/app/uploads/"
+            dest: "{{ project_current }}/web/app/uploads/"
+            mode: push
+            recursive: true
+            rsync_opts:
+              - "--exclude=.DS_Store"
 
-      - name: Elementor flush CSS on {{ env }}
-        shell: wp cli has-command 'elementor flush_css' && [ $? -eq 0 ] && wp elementor flush_css --skip-themes || cd .
-        args:
-          chdir: "{{ project_current }}"
-    when: mode is defined and mode == "push"
+        - name: Elementor flush CSS on {{ env }}
+          ansible.builtin.shell: >-
+            if wp cli has-command 'elementor flush_css'; then wp elementor flush_css --skip-themes; fi
+          args:
+            chdir: "{{ project_current }}"
+          changed_when: true

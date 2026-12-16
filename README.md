@@ -33,18 +33,46 @@ Examples:\
 
 ## Skipping GUIDs
 
-Skipping the GUID column is the default behaviour as it can have unwanted effects on production environments. If you are sure you want to replace GUID URLs, for example if you are deploying a site to production for the first time, you can prevent skipping GUIDs with `--extra-vars "skip_guids=false"`.
+By default URLs are also replaced in the GUID column. Modifying GUIDs on a site already live in production can have unwanted effects (e.g. feed readers showing old posts as new), so in that case you can skip the GUID column with `--extra-vars "skip_guids=true"`.
 
 Example:\
-`./bin/sync.sh prod example.com db up --extra-vars "skip_guids=false"`
+`./bin/sync.sh prod example.com db up --extra-vars "skip_guids=true"`
 
 ## Notes
-* Tested up to Ansible 2.6.1
+* Requires the Ansible version installed by current Trellis (`ansible` package, which includes the `ansible.posix` collection). Tested with ansible-core 2.15, 2.17 and 2.22.
 * Replace Elementor urls on database sync (if installed).
 * For database sync the development vagrant VM must be powered on every time you run a command
 * On every database sync a `db-backup-YYYYMMDDTHHMMSS.sql.gz` file is automatically created inside destination environment Bedrock folder. In development, if you don't want it to be saved in the repository:
     * You can add `db-backup-*.sql.gz` to your Bedrock `.gitignore` file
     * Or you can comment `PULL > Backup development database` task on `database.yml`
+
+## Changelog
+
+### Unreleased
+* Update tasks for the Ansible version used by current Trellis (ansible-core 2.19+): FQCN modules, `ansible_facts`, `delegate_to: localhost`.
+* Fix database backup name when Trellis has `inject_facts_as_vars = False`.
+* GUIDs are replaced by default, skip them with `skip_guids=true`.
+* Elementor tasks no longer hide real command errors.
+* Uploads sync skips facts gathering (faster).
+* `sync.sh` hides skipped tasks for a cleaner output.
+
+### 2022
+* Elementor flush CSS after database and uploads sync.
+* Option to skip GUID column on search-replace.
+
+### 2021
+* Email domain replaces.
+* Pass extra variables to playbooks.
+* Split DB export and gzip to prevent out of memory errors on big databases.
+* Faster `wp` commands skipping plugins & themes.
+
+### 2019
+* Datetimed database backups.
+* Replace Elementor urls on database sync (if installed).
+
+### 2018
+* Initial release.
+* `all` type option, protocol-relative urls replace and cache flush after database sync.
 
 ## Contribute
 * Anyone is welcome to contribute to the plugin.

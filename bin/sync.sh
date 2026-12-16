@@ -66,6 +66,9 @@ elif [[ $MODE = up ]]; then
   MODE="push"
 fi
 
+# hide tasks skipped by pull/push blocks conditions
+export ANSIBLE_DISPLAY_SKIPPED_HOSTS=false
+
 DATABASE_CMD="ansible-playbook database.yml -e env=$ENV -e site=$SITE -e mode=$MODE $EXTRA_PARAMS"
 UPLOADS_CMD="ansible-playbook uploads.yml -e env=$ENV -e site=$SITE -e mode=$MODE $EXTRA_PARAMS"
 
